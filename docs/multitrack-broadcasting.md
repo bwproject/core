@@ -2,11 +2,24 @@
 
 This branch is the ProjectBW Core workstream for OBS multitrack ingest, Twitch Enhanced Broadcasting, and Custom RTMP E-RTMP destinations.
 
-## Existing implementation
+## Confirmed protocol implementation in ProjectBW joy4
 
-The current `rtmp/rtmp.go` server uses `github.com/datarhei/joy4`, `conn.Streams()`, a single packet queue per publishing channel, and `avutil.CopyPackets`. It records only `hasAudio` / `hasVideo`; it does not expose a first-class rendition/track model, track identifiers, per-track codec configuration, or negotiated receiver capabilities.
+The fork `bwproject/joy4` already contains E-RTMP v2 multitrack support. Relevant implementation points:
 
-The current `joy4` dependency is therefore a protocol boundary, not just a UI setting. Core must not claim multitrack support until the RTMP parser, demuxer, packet queue, and muxer preserve the required enhanced RTMP track metadata and timestamps.
+- `format/rtmp/rtmp.go`: RTMP connect capability exchange (`capsEx`, `fourCcList`, codec info maps), peer capability detection, `Conn.SetMultitrack`, multitrack-aware `WriteHeader` and packet forwarding.
+- `format/flv/flvio/flvio.go`: ExVideoTagHeader / ExAudioTagHeader, FourCC, OneTrack and ManyTracks parsing, track IDs, ModEx, and multichannel audio config.
+- `format/flv/flv.go`: track registry metadata (`videoTrackIdInfoMap`, `audioTrackIdInfoMap`), `TrackIDs`, `SelectTracks`, codec configuration tags, and per-track keyframe handling.
+- FLV muxer supports explicit `SetMultitrack(bool)`; RTMP connections negotiate support and can override it before `WriteHeader`.
+
+The fork's commit history records interoperability testing with FFmpeg 9.0.1, and an OBS 31.0.1 custom-server test using multiple video renditions/codecs and audio tracks. The test notes also document an important compatibility rule: clients that do not announce the multitrack capability must receive only the default video and audio tracks.
+
+Core previously pinned joy4 to `v0.0.0-20240603190808-b1407345907e`. This branch now replaces that dependency with the ProjectBW fork at commit `f1b6cc8614bb8b9e9ccab650f021ea617d4f0bd9`. This is a protocol-library integration step, not yet proof that the full Core pipeline or Twitch destination is production-ready.
+
+## Existing Core behavior and remaining gap
+
+The current `rtmp/rtmp.go` server uses `conn.Streams()`, a packet queue per publishing channel, and `avutil.CopyPackets`. With the updated joy4 dependency, the parser can expose multiple tracks as separate streams and the RTMP server can negotiate multitrack per peer. Core's channel currently records only `hasAudio` / `hasVideo`; it does not yet expose a first-class rendition/track model or destination capability state.
+
+The general Restreamer process pipeline builds FFmpeg commands from `ConfigIO` input/output options. It does not currently implement Twitch's Enhanced Broadcasting negotiation or a destination-aware multitrack output session. Merely upgrading joy4 does not solve that part.
 
 ## Required architecture
 
@@ -21,12 +34,12 @@ The current `joy4` dependency is therefore a protocol boundary, not just a UI se
 
 ## Implementation gates
 
-- Audit/fork `github.com/datarhei/joy4` before changing the Core RTMP server.
-- Define and test the E-RTMP wire contract for OBS ingest and each supported output.
-- Add parser/muxer conformance tests with captured, non-sensitive test fixtures.
+- Add Core tests proving one OBS multitrack ingest preserves all stream metadata and packet timestamps through the channel queue.
+- Verify that RTMP subscribers advertising multitrack receive all tracks, while legacy subscribers receive only the default video/audio tracks.
+- Keep HTTP-FLV and ordinary FLV playback in classic single-video/single-audio mode unless the consumer explicitly supports multitrack.
 - Add Core API schema for per-destination policy, profile and negotiated runtime status.
-- Keep classic RTMP behavior byte-for-byte compatible where practical.
-- Add integration tests for one OBS ingest feeding Twitch plus a Classic RTMP receiver and an E-RTMP test receiver.
+- Implement Twitch-specific negotiation as a separate destination adapter; do not model it as three independent RTMP pushes.
+- Add integration tests for one OBS ingest feeding Twitch plus a Classic RTMP receiver and an explicitly configured E-RTMP test receiver.
 - Do not advertise production E-RTMP until Twitch and receiver interoperability tests pass.
 
 ## Safety defaults
